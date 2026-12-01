@@ -183,6 +183,7 @@ open class ManagementHandler : AbstractVerticle() {
                         vertx.eventBus().localPublish(RoutesCE.component, Pair(it, Component.EVENT_ADDED))
                     }
                 }.apply {
+                    this.uri = uri
                     updatedAt = now
                     remoteUpdatedAt = payload.getLong("timestamp")
                 }
