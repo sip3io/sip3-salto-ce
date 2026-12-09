@@ -58,7 +58,7 @@ class AbstractServerTest : VertxTest() {
                     val (sender, buffer) = event.body()
                     context.verify {
                         assertEquals("127.0.1.2", sender.addr)
-                        assertEquals(3456, sender.port)
+                        assertEquals(3458, sender.port)
                         assertEquals("$MESSAGE_1-value1-value2", buffer.toString())
                     }
                     context.completeNow()
@@ -88,7 +88,7 @@ class AbstractServerTest : VertxTest() {
                     val (sender, buffer) = event.body()
                     context.verify {
                         assertEquals("127.0.1.2", sender.addr)
-                        assertEquals(3456, sender.port)
+                        assertEquals(3458, sender.port)
                         assertEquals("$MESSAGE_2-value1-value2", buffer.toString())
                     }
                     context.completeNow()
@@ -118,8 +118,50 @@ class AbstractServerTest : VertxTest() {
                     val (sender, buffer) = event.body()
                     context.verify {
                         assertEquals("127.0.1.2", sender.addr)
-                        assertEquals(3456, sender.port)
+                        assertEquals(3458, sender.port)
                         assertEquals("$MESSAGE_3-value1-value2", buffer.toString())
+                    }
+                    context.completeNow()
+                }
+            }
+        )
+    }
+
+    @Test
+    fun `Restrict SIP3 packet by IP`() {
+        runTest(
+            deploy = {
+                vertx.deployTestVerticle(ServerTestImpl::class, JsonObject().apply {
+                    put("a", "value1")
+                    put("b", "value2")
+                    put("message", MESSAGE_1)
+                    put("delay", 200L)
+                })
+            },
+            execute = {
+                val component1 = Component("component1_1", "component1", "captain").apply {
+                    uri = URI("http://127.0.1.2:3457")
+                }
+                val component2 = Component("component1_2", "component1", "captain").apply {
+                    uri = URI("http://127.0.1.2:3458")
+                }
+                val component3 = Component("component3", "component3", "captain").apply {
+                    uri = URI("http://127.0.1.1:3458")
+                }
+
+                vertx.eventBus().localSend(RoutesCE.component, Pair(component1, Component.EVENT_ADDED))
+                vertx.eventBus().localSend(RoutesCE.component, Pair(component2, Component.EVENT_ADDED))
+                vertx.eventBus().localSend(RoutesCE.component, Pair(component3, "unknown_event"))
+                vertx.eventBus().localSend(RoutesCE.component, Pair(component1, Component.EVENT_EXPIRED))
+
+            },
+            assert = {
+                vertx.eventBus().consumer<Pair<Address, Buffer>>(RoutesCE.sip3) { event ->
+                    val (sender, buffer) = event.body()
+                    context.verify {
+                        assertEquals("127.0.1.2", sender.addr)
+                        assertEquals(3458, sender.port)
+                        assertEquals("$MESSAGE_1-value1-value2", buffer.toString())
                     }
                     context.completeNow()
                 }
@@ -133,6 +175,7 @@ class ServerTestImpl : AbstractServer() {
     lateinit var a: String
     lateinit var b: String
     lateinit var message: String
+    var delay = 100L
 
     lateinit var server: String
 
@@ -142,6 +185,7 @@ class ServerTestImpl : AbstractServer() {
         a = config().getString("a")
         b = config().getString("b")
         message = config().getString("message")
+        config().getLong("delay")?.let { delay = it }
     }
 
     override fun startServer() {
@@ -149,9 +193,9 @@ class ServerTestImpl : AbstractServer() {
 
         val address = Address().apply {
             addr = "127.0.1.2"
-            port = 3456
+            port = 3458
         }
-        vertx.setPeriodic(100L, 100L) {
+        vertx.setPeriodic(delay, 100L) {
             onRawPacket(address, Buffer.buffer("$message-$a-$b"))
         }
     }

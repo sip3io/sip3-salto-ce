@@ -41,7 +41,8 @@ abstract class AbstractServer : AbstractVerticle() {
     }
 
     private lateinit var packetsReceived: Counter
-    private var components = mutableSetOf<String>()
+    private var components = mutableMapOf<String, Component>()
+    private var allowed = setOf<String>()
     open var componentLimit = 2
 
     override fun start() {
@@ -64,12 +65,17 @@ abstract class AbstractServer : AbstractVerticle() {
     open fun handle(component: Component, eventType: String) {
         if (component.type != Component.TYPE_CAPTAIN) return
 
-        val addr = component.uri.host
+        val deploymentId = component.deploymentId
         when (eventType) {
-            Component.EVENT_ADDED -> if (components.size < componentLimit) components.add(addr)
-            Component.EVENT_EXPIRED -> components.remove(addr)
-            else -> logger.debug { "Unknown event type $eventType for component $component" }
+            Component.EVENT_ADDED -> if (components.size < componentLimit) components[deploymentId] = component
+            Component.EVENT_EXPIRED -> components.remove(deploymentId)
+            else -> {
+                logger.debug { "Unknown event type $eventType for component $component" }
+                return
+            }
         }
+
+        allowed = components.values.mapTo(mutableSetOf()) { it.uri.host }
     }
 
     open fun onRawPacket(sender: Address, buffer: Buffer) {
@@ -79,7 +85,7 @@ abstract class AbstractServer : AbstractVerticle() {
 
         // SIP3 and HEP3
         when (buffer.getString(0, 4)) {
-            PROTO_SIP3 -> if (sender.addr in components) {
+            PROTO_SIP3 -> if (sender.addr in allowed) {
                 vertx.eventBus().localSend(RoutesCE.sip3, Pair(sender, buffer))
             }
             PROTO_HEP3 -> vertx.eventBus().localSend(RoutesCE.hep3, Pair(sender, buffer))
