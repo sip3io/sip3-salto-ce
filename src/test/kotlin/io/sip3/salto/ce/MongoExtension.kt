@@ -19,13 +19,16 @@ package io.sip3.salto.ce
 import org.junit.jupiter.api.extension.BeforeAllCallback
 import org.junit.jupiter.api.extension.ExtensionContext
 import org.testcontainers.containers.MongoDBContainer
+import org.testcontainers.containers.wait.strategy.Wait
 
 class MongoExtension : BeforeAllCallback {
 
     companion object {
 
         @JvmField
-        val MONGODB_CONTAINER = MongoDBContainer("mongo:4.4").apply {
+        val MONGODB_CONTAINER = MongoDBContainer("mongo:9").apply {
+            // Avoid log-based startup waits that are unreliable with Podman.
+            waitingFor(Wait.forListeningPort())
             start()
         }
 

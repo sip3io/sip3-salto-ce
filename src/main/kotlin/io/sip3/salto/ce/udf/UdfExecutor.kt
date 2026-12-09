@@ -35,12 +35,12 @@ class UdfExecutor(val vertx: Vertx) {
     companion object {
 
         val NO_RESULT_FUTURE: Future<Pair<Boolean, Map<String, Any>>> = Future.succeededFuture(Pair(true, emptyMap()))
-        val DELIVERY_OPTIONS = DeliveryOptions()
     }
 
     private var checkPeriod: Long = 10000
     private var executionTimeout: Long = 100
 
+    private val deliveryOptions = DeliveryOptions()
     private var endpoints = emptySet<String>()
 
     init {
@@ -53,9 +53,9 @@ class UdfExecutor(val vertx: Vertx) {
             }
         }
 
-        DELIVERY_OPTIONS.apply {
-            sendTimeout = executionTimeout
-        }
+        require(checkPeriod > 0) { "udf.check_period must be positive" }
+        require(executionTimeout > 0) { "udf.execution_timeout must be positive" }
+        deliveryOptions.sendTimeout = executionTimeout
 
         vertx.setPeriodic(0, checkPeriod) {
             endpoints = vertx.eventBus().endpoints()
@@ -78,7 +78,7 @@ class UdfExecutor(val vertx: Vertx) {
         val payload = mappingFunction.invoke()
         payload["attributes"] = attributes
 
-        vertx.eventBus().localRequest<Boolean>(endpoint, payload, DELIVERY_OPTIONS) { asr ->
+        vertx.eventBus().localRequest<Boolean>(endpoint, payload, deliveryOptions) { asr ->
             if (asr.failed()) {
                 logger.error(asr.cause()) { "UdfExecutor 'execute()' failed. Endpoint: $endpoint, payload: ${JsonObject(payload).encodePrettily()}" }
                 completionHandler.invoke(NO_RESULT_FUTURE)

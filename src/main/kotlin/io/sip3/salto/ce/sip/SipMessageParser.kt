@@ -64,10 +64,12 @@ class SipMessageParser(val supportedMethods: Set<String>, val mode: Int = MODE_A
 
         // Parse message headers
         val message = parser.parseSIPMessage(payload, false, false, null) ?: return
+        require(message.size > 0 && message.size <= payload.size) { "Invalid SIP message size: ${message.size}" }
         offset += message.size
 
         // Parse message content if needed
         val length = message.contentLengthHeader?.contentLength ?: 0
+        require(length >= 0 && length <= payload.size - offset) { "Invalid SIP Content-Length: $length" }
         if (length > 0 && message.contentTypeHeader?.contentType != null){
             message.setMessageContent(payload.copyOfRange(offset, offset + length))
         }
@@ -96,6 +98,7 @@ class SipMessageParser(val supportedMethods: Set<String>, val mode: Int = MODE_A
                 this.protocolCode = packet.protocolCode
                 this.payload = payload.copyOfRange(offset, payload.size)
             }
+            require(offset > 0) { "SIP parser made no progress" }
             parse(pkt, accumulator)
         }
     }

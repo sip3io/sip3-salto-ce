@@ -35,7 +35,8 @@ open class MongoBulkWriter : AbstractVerticle() {
     private val logger = KotlinLogging.logger {}
 
     private lateinit var client: io.vertx.ext.mongo.MongoClient
-    private var bulkSize = 0
+    private var bulkSize = 1
+    private var flushPeriod = 1000L
     private val bulkWriteOptions = BulkWriteOptions(false)
 
     private val operations = mutableMapOf<String, MutableList<BulkOperation>>()
@@ -44,10 +45,17 @@ open class MongoBulkWriter : AbstractVerticle() {
     override fun start() {
         config().getJsonObject("mongo").let { config ->
             client = MongoClient.createShared(vertx, config)
-            bulkSize = config.getInteger("bulk_size")
+            bulkSize = config.getInteger("bulk_size") ?: 1
+            require(bulkSize > 0) { "mongo.bulk_size must be greater than zero" }
+            config.getLong("flush_period")?.let { flushPeriod = it }
+            require(flushPeriod > 0) { "mongo.flush_period must be greater than zero" }
             config.getInteger("write_option")?.let { writeOption ->
                 bulkWriteOptions.writeOption = WriteOption.values()[writeOption]
             }
+        }
+
+        vertx.setPeriodic(flushPeriod) {
+            if (size > 0) flushToDatabase()
         }
 
         vertx.eventBus().localConsumer<Pair<String, JsonObject>>(RoutesCE.mongo_bulk_writer) { bulkOperation ->
@@ -85,14 +93,18 @@ open class MongoBulkWriter : AbstractVerticle() {
     }
 
     private fun flushToDatabase() {
-        operations.forEach { (collection, bulkOperations) ->
-            client.bulkWriteWithOptions(collection, bulkOperations, bulkWriteOptions)
-                .onFailure { e ->
-                    logger.error(e) { "MongoClient 'bulkWriteWithOptions()' failed." }
-                }
-        }
-
+        // Detach batches before initiating asynchronous writes. Failed writes are
+        // reported, not blindly retried: their outcome can be unknown and
+        // replaying an INSERT could create duplicate documents.
+        val batches = operations.toMap()
         operations.clear()
         size = 0
+
+        batches.forEach { (collection, bulkOperations) ->
+            client.bulkWriteWithOptions(collection, bulkOperations, bulkWriteOptions)
+                .onFailure { e ->
+                    logger.error(e) { "MongoClient 'bulkWriteWithOptions()' failed. Collection: $collection, operations: ${bulkOperations.size}. Outcome may be unknown; no automatic retry." }
+                }
+        }
     }
 }

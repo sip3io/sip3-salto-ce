@@ -67,4 +67,38 @@ class MongoBulkWriterTest : VertxTest() {
             }
         )
     }
+    @Test
+    fun `Flush partial MongoDB batch on timer`() {
+        val document = JsonObject().put("name", "partial-batch")
+        runTest(
+            deploy = {
+                vertx.deployTestVerticle(MongoBulkWriter::class, JsonObject().apply {
+                    put("mongo", JsonObject().apply {
+                        put("uri", MongoExtension.MONGO_URI)
+                        put("db", "sip3")
+                        put("bulk_size", 100)
+                        put("flush_period", 100L)
+                    })
+                })
+            },
+            execute = {
+                vertx.eventBus().localSend(RoutesCE.mongo_bulk_writer, Pair("partial_test", JsonObject().put("document", document)))
+            },
+            assert = {
+                val mongo = MongoClient.createShared(vertx, JsonObject()
+                    .put("connection_string", MongoExtension.MONGO_URI)
+                    .put("db_name", "sip3"))
+                vertx.setPeriodic(250, 100) {
+                    mongo.find("partial_test", JsonObject())
+                        .onSuccess { documents ->
+                            if (documents.isNotEmpty()) {
+                                context.verify { assertEquals(document, documents[0]) }
+                                context.completeNow()
+                            }
+                        }
+                }
+            }
+        )
+    }
+
 }

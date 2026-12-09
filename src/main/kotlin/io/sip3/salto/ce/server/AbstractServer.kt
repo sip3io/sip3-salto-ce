@@ -41,11 +41,13 @@ abstract class AbstractServer : AbstractVerticle() {
     }
 
     private lateinit var packetsReceived: Counter
+    private lateinit var packetsRejected: Counter
     private var components = mutableSetOf<String>()
     open var componentLimit = 2
 
     override fun start() {
         packetsReceived = Metrics.counter(vertx, "packets_received", mapOf("proto" to protoTag))
+        packetsRejected = Metrics.counter(vertx, "packets_rejected", mapOf("proto" to protoTag, "reason" to "unregistered_captain"))
 
         vertx.eventBus().localConsumer<Pair<Component, String>>(RoutesCE.component) { event ->
             val (component, eventType) = event.body()
@@ -81,6 +83,9 @@ abstract class AbstractServer : AbstractVerticle() {
         when (buffer.getString(0, 4)) {
             PROTO_SIP3 -> if (sender.addr in components) {
                 vertx.eventBus().localSend(RoutesCE.sip3, Pair(sender, buffer))
+            } else {
+                packetsRejected.increment()
+                logger.debug { "Dropping SIP3 packet from unregistered Captain: ${sender.addr}" }
             }
             PROTO_HEP3 -> vertx.eventBus().localSend(RoutesCE.hep3, Pair(sender, buffer))
             else -> {

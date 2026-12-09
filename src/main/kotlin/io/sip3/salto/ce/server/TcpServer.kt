@@ -18,6 +18,9 @@ package io.sip3.salto.ce.server
 
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.netty.buffer.ByteBufUtil
+import io.sip3.commons.transport.Sip3ZstdStream
+import io.vertx.core.buffer.Buffer
+import io.vertx.core.net.NetSocket
 import io.sip3.commons.vertx.annotations.ConditionalOnProperty
 import io.sip3.commons.vertx.annotations.Instance
 import io.sip3.commons.vertx.util.byteBuf
@@ -37,6 +40,7 @@ open class TcpServer : AbstractServer() {
 
     private lateinit var uri: URI
     private var bufferSize: Int? = null
+    private var stream = false
     private var delimiter = "\r\n\r\n3PIS\r\n\r\n"
 
     override val protoTag = "tcp"
@@ -46,6 +50,8 @@ open class TcpServer : AbstractServer() {
             val config = server.getJsonObject("tcp") ?: server
             uri = URI(config.getString("uri") ?: throw IllegalArgumentException("uri"))
             bufferSize = config.getInteger("buffer_size")
+            stream = config.getBoolean("stream", false)
+            if (stream) require(config.getString("compression", "zstd") == "zstd") { "Streaming transport requires zstd" }
             config.getString("delimiter")?.let { delimiter = it }
         }
     }
@@ -59,6 +65,11 @@ open class TcpServer : AbstractServer() {
                     port = socket.remoteAddress().port()
                 }
                 logger.debug { "TCP connection established from $sender" }
+
+                if (stream) {
+                    startStream(socket, sender)
+                    return@connectHandler
+                }
 
                 val parser = RecordParser.newDelimited(delimiter) { buffer ->
                     try {
@@ -84,6 +95,58 @@ open class TcpServer : AbstractServer() {
                 throw t
             }
             .onSuccess { logger.info { "Listening on $uri" } }
+    }
+
+    private fun startStream(socket: NetSocket, sender: Address) {
+        val decompressor = try {
+            Sip3ZstdStream.Decompressor()
+        } catch (e: Throwable) {
+            logger.error(e) { "Unable to initialize Zstd stream from $sender" }
+            socket.close()
+            return
+        }
+        val records = Sip3ZstdStream.Records()
+        var closed = false
+        fun closeStream() {
+            if (closed) return
+            closed = true
+            decompressor.close()
+        }
+        socket.closeHandler {
+            if (records.pendingBytes > 0) logger.debug { "Discarding incomplete SIP3 record from $sender" }
+            closeStream()
+        }
+        socket.exceptionHandler { e ->
+            logger.error(e) { "TCP Zstd stream failed from $sender" }
+            closeStream()
+            socket.close()
+        }
+        socket.handler { input ->
+            if (!closed) {
+                try {
+                    // Reconstruct the legacy SIP3 v2 envelope only locally.
+                    // The existing registration checks and Decoder stay unchanged.
+                    var batch = Buffer.buffer().appendString("SIP3").appendByte(2.toByte()).appendByte(0.toByte())
+                    fun flush() {
+                        if (batch.length() > 6) {
+                            onRawPacket(sender, batch)
+                            batch = Buffer.buffer().appendString("SIP3").appendByte(2.toByte()).appendByte(0.toByte())
+                        }
+                    }
+                    decompressor.accept(input.bytes) { chunk, size ->
+                        records.accept(chunk, size) { record ->
+                            if (batch.length() + record.size > Sip3ZstdStream.BATCH_BYTES + 6) flush()
+                            batch.appendBytes(record)
+                        }
+                    }
+                    flush()
+                } catch (e: Exception) {
+                    logger.error(e) { "Invalid TCP Zstd stream from $sender" }
+                    closeStream()
+                    socket.close()
+                }
+            }
+        }
     }
 
     open fun tcpConnectionOptions(): NetServerOptions {

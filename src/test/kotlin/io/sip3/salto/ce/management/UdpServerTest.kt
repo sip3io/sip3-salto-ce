@@ -157,7 +157,7 @@ class UdpServerTest : VertxTest() {
                 val ipV6config = JsonObject().apply {
                     put("name", "sip3-salto-unit-test")
                     put("management", JsonObject().apply {
-                        put("uri", "udp://[fe80::1]:$localPort")
+                        put("uri", "udp://[::1]:$localPort")
                         put("expiration_timeout", 1500L)
                         put("expiration_delay", 800L)
                     })
@@ -166,7 +166,7 @@ class UdpServerTest : VertxTest() {
                 vertx.deployTestVerticle(UdpServer::class, ipV6config)
             },
             execute = {
-                remoteSocket.send(REGISTER_MESSAGE_1.toBuffer(), localPort, "[fe80::1]").coAwait()
+                remoteSocket.send(REGISTER_MESSAGE_1.toBuffer(), localPort, "[::1]").coAwait()
             },
             assert = {
                 remoteSocket = vertx.createDatagramSocket(datagramSocketOptionsOf(ipV6 = true))
@@ -180,7 +180,7 @@ class UdpServerTest : VertxTest() {
                         context.completeNow()
                     }
 
-                remoteSocket.listen(remotePort, "[fe80::1]")
+                remoteSocket.listen(remotePort, "[::1]")
 
                 vertx.eventBus().localConsumer<Pair<URI, JsonObject>>(RoutesCE.management) { event ->
                     val (uri, message) = event.body()

@@ -62,6 +62,7 @@ class Decoder : AbstractVerticle() {
     }
 
     private fun decode(sender: Address, buffer: Buffer) {
+        require(buffer.length() >= HEADER_LENGTH + 2) { "SIP3 header is truncated" }
         var offset = HEADER_LENGTH
 
         // Protocol Version
@@ -73,13 +74,24 @@ class Decoder : AbstractVerticle() {
                 if (compressed) {
                     val payload = buffer.slice(offset, buffer.length()).bytes
                     InflaterInputStream(ByteArrayInputStream(payload)).use { inflater ->
-                        decode(Buffer.buffer(inflater.readBytes()))
+                        val maxDecodedSize = 8 * 1024 * 1024
+                    val output = java.io.ByteArrayOutputStream()
+                    val chunk = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        val count = inflater.read(chunk)
+                        if (count < 0) break
+                        total += count
+                        require(total <= maxDecodedSize) { "SIP3 decompressed payload exceeds $maxDecodedSize bytes" }
+                        output.write(chunk, 0, count)
+                    }
+                    decode(Buffer.buffer(output.toByteArray()))
                     }
                 } else {
                     decode(buffer.slice(offset, buffer.length()))
                 }
             }
-            else -> throw NotImplementedError("Unsupported protocol version. Version: $protocolVersion")
+            else -> throw IllegalArgumentException("Unsupported protocol version. Version: $protocolVersion")
         }
 
         packetsDecoded.increment(packets.size.toDouble())
@@ -91,6 +103,7 @@ class Decoder : AbstractVerticle() {
 
         var offset = 0
         while (offset < buffer.length()) {
+            require(buffer.length() - offset >= 4) { "Truncated SIP3 packet header at $offset" }
             var packetOffset = offset
             // Packet Type
             val packetType = buffer.getByte(packetOffset)
@@ -99,7 +112,7 @@ class Decoder : AbstractVerticle() {
             val packetVersion = buffer.getByte(packetOffset)
 
             if ((packetType != PacketTypes.SIP3 && packetType != PacketTypes.RAW) || packetVersion.toInt() != 1) {
-                throw NotImplementedError("Unknown SIP3 packet type or version. Type: $packetType, Version: $packetVersion")
+                throw IllegalArgumentException("Unknown SIP3 packet type or version. Type: $packetType, Version: $packetVersion")
             }
 
             var millis: Long? = null
@@ -116,7 +129,11 @@ class Decoder : AbstractVerticle() {
             val packetLength = buffer.getUnsignedShort(packetOffset)
 
             packetOffset += 2
+            require(packetLength >= 4 && packetLength <= buffer.length() - offset) {
+                "Invalid SIP3 packet length $packetLength at offset $offset"
+            }
             while (packetOffset < offset + packetLength) {
+                require(offset + packetLength - packetOffset >= 3) { "Truncated SIP3 field header" }
                 // Type
                 val type = buffer.getByte(packetOffset)
                 // Length
@@ -124,6 +141,9 @@ class Decoder : AbstractVerticle() {
                 val length = buffer.getUnsignedShort(packetOffset) - 3
                 // Value
                 packetOffset += 2
+                require(length >= 0 && length <= offset + packetLength - packetOffset) {
+                    "Invalid SIP3 field length $length at offset $packetOffset"
+                }
                 when (type.toInt()) {
                     1 -> millis = buffer.getLong(packetOffset)
                     2 -> nanos = buffer.getInt(packetOffset)

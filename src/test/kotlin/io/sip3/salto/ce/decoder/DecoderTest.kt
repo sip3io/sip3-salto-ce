@@ -24,6 +24,8 @@ import io.sip3.salto.ce.domain.Address
 import io.sip3.salto.ce.domain.Packet
 import io.vertx.core.buffer.Buffer
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertThrows
+import java.lang.reflect.InvocationTargetException
 import org.junit.jupiter.api.Test
 import java.nio.charset.Charset
 
@@ -162,6 +164,33 @@ class DecoderTest : VertxTest() {
                 }
             }
         )
+    }
+
+    @Test
+    fun `Reject zero-length SIP3 record without looping`() {
+        val decoder = Decoder()
+        val method = Decoder::class.java.getDeclaredMethod("decode", Buffer::class.java)
+        method.isAccessible = true
+
+        val malformed = Buffer.buffer(byteArrayOf(1, 1, 0, 0))
+        val thrown = assertThrows(InvocationTargetException::class.java) {
+            method.invoke(decoder, malformed)
+        }
+        assertEquals(IllegalArgumentException::class.java, thrown.cause?.javaClass)
+    }
+
+    @Test
+    fun `Reject truncated SIP3 field without looping`() {
+        val decoder = Decoder()
+        val method = Decoder::class.java.getDeclaredMethod("decode", Buffer::class.java)
+        method.isAccessible = true
+
+        // Complete record header, but only two bytes remain for a field header.
+        val malformed = Buffer.buffer(byteArrayOf(1, 1, 0, 6, 1, 0))
+        val thrown = assertThrows(InvocationTargetException::class.java) {
+            method.invoke(decoder, malformed)
+        }
+        assertEquals(IllegalArgumentException::class.java, thrown.cause?.javaClass)
     }
 
     private fun assertPacket(packet: Packet) {

@@ -84,6 +84,9 @@ open class ManagementHandler : AbstractVerticle() {
             }
         }
 
+        require(expirationDelay > 0) { "management.expiration_delay must be positive" }
+        require(expirationTimeout > expirationDelay) { "management.expiration_timeout must exceed expiration_delay" }
+
         components = PeriodicallyExpiringHashMap.Builder<String, Component>()
             .delay(expirationDelay)
             .expireAt { _, component -> component.updatedAt + expirationTimeout }
@@ -187,6 +190,9 @@ open class ManagementHandler : AbstractVerticle() {
                     updatedAt = now
                     remoteUpdatedAt = payload.getLong("timestamp")
                 }
+                // The time-wheel slot must follow the renewed lease, not merely
+                // its updatedAt field. Otherwise a busy slot scans it repeatedly.
+                components.touch(deploymentId)
 
                 save(component)
                 config?.getJsonObject("host")?.getString("name")?.let { hostName ->

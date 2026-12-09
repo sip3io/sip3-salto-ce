@@ -46,9 +46,9 @@ open class SipMessageHandler : AbstractVerticle() {
 
     companion object {
 
-        val SUPPORTED_SIP_METHODS = SipMethods.values().map(Any::toString).toMutableSet()
     }
 
+    private val supportedSipMethods = SipMethods.values().map(Any::toString).toMutableSet()
     private var instances = 1
     private var timeSuffix: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd")
     private var xCorrelationHeader = "X-Call-ID"
@@ -72,7 +72,7 @@ open class SipMessageHandler : AbstractVerticle() {
         }
         config().getJsonObject("sip")?.getJsonObject("message")?.let { config ->
             config.getJsonArray("exclusions")?.let {
-                SUPPORTED_SIP_METHODS.removeAll(it.map(Any::toString))
+                supportedSipMethods.removeAll(it.map(Any::toString))
             }
             config.getString("x_correlation_header")?.let {
                 xCorrelationHeader = it
@@ -93,7 +93,7 @@ open class SipMessageHandler : AbstractVerticle() {
         }
         extensionHeaders.add(xCorrelationHeader.lowercase())
 
-        parser = SipMessageParser(SUPPORTED_SIP_METHODS, sipMessageParserMode, extensionHeaders = extensionHeaders)
+        parser = SipMessageParser(supportedSipMethods, sipMessageParserMode, extensionHeaders = extensionHeaders)
         udfExecutor = UdfExecutor(vertx)
 
         vertx.eventBus().localConsumer<Packet>(RoutesCE.sip) { event ->
