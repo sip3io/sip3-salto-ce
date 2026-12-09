@@ -160,6 +160,7 @@ open class ManagementHandler : AbstractVerticle() {
                 val config = payload.getJsonObject("config")
 
                 val componentName = config?.getString("name") ?: deploymentId
+                val registrationUri = uri
                 val component = components.getOrPut(deploymentId) {
                     logger.info { "Registered from `$uri`: $payload" }
                     return@getOrPut Component(deploymentId, componentName, Component.TYPE_CAPTAIN).apply {
@@ -182,11 +183,9 @@ open class ManagementHandler : AbstractVerticle() {
                             mediaEnabled = rtpOrRtcpEnabled
                             if (mediaEnabled) mediaEnabledComponentsCounter++ else mediaEnabledComponentsCounter--
                         }
-                    }.also {
-                        vertx.eventBus().localPublish(RoutesCE.component, Pair(it, Component.EVENT_ADDED))
                     }
                 }.apply {
-                    this.uri = uri
+                    this.uri = registrationUri
                     updatedAt = now
                     remoteUpdatedAt = payload.getLong("timestamp")
                 }
@@ -194,6 +193,9 @@ open class ManagementHandler : AbstractVerticle() {
                 // its updatedAt field. Otherwise a busy slot scans it repeatedly.
                 components.touch(deploymentId)
 
+                // Re-announce every successful heartbeat. A server instance may
+                // have missed the initial event or lost its in-memory state.
+                vertx.eventBus().localPublish(RoutesCE.component, Pair(component, Component.EVENT_ADDED))
                 save(component)
                 config?.getJsonObject("host")?.getString("name")?.let { hostName ->
                     component.host = hostName
@@ -282,6 +284,8 @@ open class ManagementHandler : AbstractVerticle() {
 
     open fun shutdown(deploymentId: String, message: JsonObject) {
         components.remove(deploymentId)?.apply {
+            // Explicit removal must revoke only this deployment's authorization.
+            vertx.eventBus().localPublish(RoutesCE.component, Pair(this, Component.EVENT_EXPIRED))
             if (mediaEnabled) mediaEnabledComponentsCounter--
             host?.let { hostMapping.remove(it) }
 

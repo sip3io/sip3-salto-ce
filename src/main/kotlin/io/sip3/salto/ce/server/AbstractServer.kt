@@ -42,7 +42,11 @@ abstract class AbstractServer : AbstractVerticle() {
 
     private lateinit var packetsReceived: Counter
     private lateinit var packetsRejected: Counter
-    private var components = mutableSetOf<String>()
+    // Track deployments separately from source IPs: replacing a Captain can leave
+    // both the previous and current deployment registered with the same address.
+    // Keep an O(1) address lookup for the high-volume SIP3 receive path.
+    private val captainIpsByDeployment = mutableMapOf<String, String>()
+    private val activeCaptainIpReferences = mutableMapOf<String, Int>()
     open var componentLimit = 2
 
     override fun start() {
@@ -66,13 +70,56 @@ abstract class AbstractServer : AbstractVerticle() {
     open fun handle(component: Component, eventType: String) {
         if (component.type != Component.TYPE_CAPTAIN) return
 
+        val deploymentId = component.deploymentId
         val addr = component.uri.host
+
         when (eventType) {
-            Component.EVENT_ADDED -> if (components.size < componentLimit) components.add(addr)
-            Component.EVENT_EXPIRED -> components.remove(addr)
+            Component.EVENT_ADDED -> {
+                val previousAddr = captainIpsByDeployment[deploymentId]
+                // Registration renewals are idempotent and can also recover an
+                // authorization entry lost by a restarted server verticle.
+                if (previousAddr == addr) return
+
+                val previousWasLast = previousAddr != null && activeCaptainIpReferences[previousAddr] == 1
+                val newAddressCount = activeCaptainIpReferences.size -
+                        (if (previousWasLast) 1 else 0) +
+                        (if (addr in activeCaptainIpReferences) 0 else 1)
+
+                // Preserve the CE limit on distinct Captain IPs, not deployments.
+                if (newAddressCount > componentLimit) {
+                    logger.warn { "Captain $deploymentId at $addr exceeds the limit of $componentLimit distinct IPs" }
+                    return
+                }
+
+                if (previousAddr != null) {
+                    unregisterCaptain(deploymentId, previousAddr)
+                }
+
+                captainIpsByDeployment[deploymentId] = addr
+                activeCaptainIpReferences[addr] = (activeCaptainIpReferences[addr] ?: 0) + 1
+            }
+            Component.EVENT_EXPIRED -> {
+                // A stale event must never revoke a newer deployment at the
+                // same IP, or the same deployment after an address change.
+                if (captainIpsByDeployment[deploymentId] == addr) {
+                    unregisterCaptain(deploymentId, addr)
+                }
+            }
             else -> logger.debug { "Unknown event type $eventType for component $component" }
         }
     }
+
+    private fun unregisterCaptain(deploymentId: String, addr: String) {
+        captainIpsByDeployment.remove(deploymentId)
+        val references = activeCaptainIpReferences[addr] ?: return
+        if (references <= 1) {
+            activeCaptainIpReferences.remove(addr)
+        } else {
+            activeCaptainIpReferences[addr] = references - 1
+        }
+    }
+
+    internal fun isRegisteredCaptain(addr: String): Boolean = addr in activeCaptainIpReferences
 
     open fun onRawPacket(sender: Address, buffer: Buffer) {
         packetsReceived.increment()
@@ -81,7 +128,7 @@ abstract class AbstractServer : AbstractVerticle() {
 
         // SIP3 and HEP3
         when (buffer.getString(0, 4)) {
-            PROTO_SIP3 -> if (sender.addr in components) {
+            PROTO_SIP3 -> if (isRegisteredCaptain(sender.addr)) {
                 vertx.eventBus().localSend(RoutesCE.sip3, Pair(sender, buffer))
             } else {
                 packetsRejected.increment()

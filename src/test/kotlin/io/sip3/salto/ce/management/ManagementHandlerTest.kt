@@ -24,6 +24,7 @@ import io.sip3.commons.vertx.util.localRequest
 import io.sip3.commons.vertx.util.localSend
 import io.sip3.salto.ce.MockKSingletonExtension
 import io.sip3.salto.ce.RoutesCE
+import io.sip3.salto.ce.domain.Component
 import io.sip3.salto.ce.management.component.ComponentRegistry
 import io.sip3.salto.ce.management.host.HostRegistry
 import io.vertx.core.Future
@@ -115,6 +116,38 @@ class ManagementHandlerTest : VertxTest() {
             })
             put("version", "2025.1.1")
         }
+    }
+
+    @Test
+    fun `Every registration heartbeat republishes Captain authorization`() {
+        every { HostRegistry.saveAndRemoveDuplicates(any()) } returns Future.succeededFuture()
+        every { ComponentRegistry.save(any()) } just Runs
+
+        val uri = URI("udp://127.0.0.1:$remotePort")
+        runTest(
+            deploy = {
+                vertx.deployTestVerticle(ManagementHandler::class, config)
+            },
+            execute = {
+                var registrations = 0
+                vertx.eventBus().localConsumer<Pair<Component, String>>(RoutesCE.component) { event ->
+                    val (component, eventType) = event.body()
+                    if (component.deploymentId == DEPLOYMENT_ID && eventType == Component.EVENT_ADDED) {
+                        registrations++
+                        if (registrations == 2) {
+                            context.verify { assertEquals(2, registrations) }
+                            context.completeNow()
+                        }
+                    }
+                }
+
+                vertx.eventBus().localRequest<JsonObject?>(RoutesCE.management, Pair(uri, REGISTER_MESSAGE_1)) { first ->
+                    if (first.result() == null) return@localRequest
+                    vertx.eventBus().localRequest<JsonObject?>(RoutesCE.management, Pair(uri, REGISTER_MESSAGE_1)) {}
+                }
+            },
+            assert = {}
+        )
     }
 
     @Test

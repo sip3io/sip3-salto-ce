@@ -24,6 +24,8 @@ import io.sip3.salto.ce.domain.Component
 import io.vertx.core.buffer.Buffer
 import io.vertx.core.json.JsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.net.URI
 import java.nio.charset.Charset
@@ -126,6 +128,95 @@ class AbstractServerTest : VertxTest() {
             }
         )
     }
+    private fun captain(deploymentId: String, host: String) =
+        Component(deploymentId, deploymentId, Component.TYPE_CAPTAIN).apply {
+            uri = URI("tcp://$host:15090")
+        }
+
+    @Test
+    fun `Expired old deployment does not revoke replacement using same IP`() {
+        val server = ServerTestImpl()
+        val previous = captain("old", "198.19.4.24")
+        val replacement = captain("new", "198.19.4.24")
+
+        server.handle(previous, Component.EVENT_ADDED)
+        server.handle(replacement, Component.EVENT_ADDED)
+        server.handle(previous, Component.EVENT_EXPIRED)
+
+        assertTrue(server.isRegisteredCaptain("198.19.4.24"))
+
+        server.handle(replacement, Component.EVENT_EXPIRED)
+        assertFalse(server.isRegisteredCaptain("198.19.4.24"))
+    }
+
+    @Test
+    fun `Repeated heartbeat does not increment authorization references`() {
+        val server = ServerTestImpl()
+        val component = captain("active", "198.19.4.24")
+
+        repeat(5) { server.handle(component, Component.EVENT_ADDED) }
+        assertTrue(server.isRegisteredCaptain("198.19.4.24"))
+
+        server.handle(component, Component.EVENT_EXPIRED)
+        assertFalse(server.isRegisteredCaptain("198.19.4.24"))
+    }
+
+    @Test
+    fun `Re-registration heals an expired local authorization`() {
+        val server = ServerTestImpl()
+        val component = captain("active", "198.19.4.24")
+
+        server.handle(component, Component.EVENT_ADDED)
+        server.handle(component, Component.EVENT_EXPIRED)
+        assertFalse(server.isRegisteredCaptain("198.19.4.24"))
+
+        server.handle(component, Component.EVENT_ADDED)
+        assertTrue(server.isRegisteredCaptain("198.19.4.24"))
+    }
+
+    @Test
+    fun `CE limit counts distinct addresses and allows duplicate deployments`() {
+        val server = ServerTestImpl().apply { componentLimit = 2 }
+        val first = captain("one", "198.19.4.24")
+        val duplicate = captain("two", "198.19.4.24")
+        val second = captain("three", "198.19.4.25")
+        val rejected = captain("four", "198.19.4.26")
+
+        server.handle(first, Component.EVENT_ADDED)
+        server.handle(duplicate, Component.EVENT_ADDED)
+        server.handle(second, Component.EVENT_ADDED)
+        server.handle(rejected, Component.EVENT_ADDED)
+
+        assertTrue(server.isRegisteredCaptain("198.19.4.24"))
+        assertTrue(server.isRegisteredCaptain("198.19.4.25"))
+        assertFalse(server.isRegisteredCaptain("198.19.4.26"))
+
+        server.handle(first, Component.EVENT_EXPIRED)
+        assertTrue(server.isRegisteredCaptain("198.19.4.24"))
+        server.handle(duplicate, Component.EVENT_EXPIRED)
+        assertFalse(server.isRegisteredCaptain("198.19.4.24"))
+
+        server.handle(rejected, Component.EVENT_ADDED)
+        assertTrue(server.isRegisteredCaptain("198.19.4.26"))
+    }
+
+    @Test
+    fun `Stale expiration cannot remove the new address of same deployment`() {
+        val server = ServerTestImpl()
+        val previous = captain("same", "198.19.4.24")
+        val moved = captain("same", "198.19.4.25")
+
+        server.handle(previous, Component.EVENT_ADDED)
+        server.handle(moved, Component.EVENT_ADDED)
+        server.handle(previous, Component.EVENT_EXPIRED)
+
+        assertFalse(server.isRegisteredCaptain("198.19.4.24"))
+        assertTrue(server.isRegisteredCaptain("198.19.4.25"))
+
+        server.handle(moved, Component.EVENT_EXPIRED)
+        assertFalse(server.isRegisteredCaptain("198.19.4.25"))
+    }
+
 }
 
 class ServerTestImpl : AbstractServer() {
